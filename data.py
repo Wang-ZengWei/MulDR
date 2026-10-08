@@ -346,6 +346,16 @@ def _cosine_row_normalize(X: np.ndarray) -> np.ndarray:
     denom = np.linalg.norm(Xc, axis=1, keepdims=True) + 1e-6
     return (Xc / denom).astype(np.float32)
 
+def _binary_tanimoto_similarity(XA: np.ndarray, XB: np.ndarray) -> np.ndarray:
+    intersection = XA @ XB.T
+    union = XA.sum(axis=1, keepdims=True) + XB.sum(axis=1, keepdims=True).T - intersection
+    return np.divide(
+        intersection,
+        union,
+        out=np.zeros_like(intersection, dtype=np.float32),
+        where=union > 0,
+    ).astype(np.float32)
+
 def _softmax_select(sim: np.ndarray, topk: int, tau: float):
     k = min(int(topk), int(sim.shape[0]))
     if k <= 0:
@@ -435,6 +445,50 @@ def build_train_anchor_knn_hypergraph(full_df: pd.DataFrame, train_cell_ids: Lis
         cos_to_train = (Xn[nontrain_idx] @ X_train.T).astype(np.float32)
         for row_local, global_row in enumerate(nontrain_idx):
             idx_local, w = _softmax_select(cos_to_train[row_local], k, tau)
+            if idx_local.size == 0:
+                continue
+            rows_list.append(np.full(idx_local.shape[0], global_row, dtype=np.int64))
+            cols_list.append(idx_local.astype(np.int64))
+            vals_list.append(w.astype(np.float32))
+
+    H = _coo_from_entries(rows_list, cols_list, vals_list, n_all, n_train)
+    col_sum = torch.sparse.sum(H, dim=0).to_dense().clamp_min(1e-6)
+    inv_col = 1.0 / col_sum
+    coo = H.coalesce()
+    H = torch.sparse_coo_tensor(coo.indices(), coo.values() * inv_col[coo.indices()[1]], size=H.shape).coalesce().float()
+    return H
+
+def build_train_anchor_tanimoto_hypergraph(full_df: pd.DataFrame, train_cell_ids: List[str], k: int, tau: float, mutual: bool = False):
+    if mutual:
+        raise NotImplementedError('strict_inductive builder currently assumes KNN_MUTUAL=False.')
+    cell_ids = full_df.iloc[:, 0].astype(str).tolist()
+    train_set = set(train_cell_ids)
+    train_idx = np.array([i for i, c in enumerate(cell_ids) if c in train_set], dtype=np.int64)
+    X = full_df.iloc[:, 1:].values.astype(np.float32)
+    n_all = X.shape[0]
+    n_train = train_idx.size
+    if n_train == 0:
+        raise ValueError('No training cells available for anchor hypergraph construction.')
+    X_train = X[train_idx]
+    train_train_sim = _binary_tanimoto_similarity(X_train, X_train)
+
+    rows_list, cols_list, vals_list = [], [], []
+    for col_anchor, _ in enumerate(train_idx):
+        sim = train_train_sim[:, col_anchor].copy()
+        idx_local, w = _softmax_select(sim, k, tau)
+        if idx_local.size == 0:
+            idx_local = np.array([col_anchor], dtype=np.int64)
+            w = np.array([1.0], dtype=np.float32)
+        global_rows = train_idx[idx_local]
+        rows_list.append(global_rows.astype(np.int64))
+        cols_list.append(np.full(global_rows.shape[0], col_anchor, dtype=np.int64))
+        vals_list.append(w.astype(np.float32))
+
+    nontrain_idx = np.array([i for i, c in enumerate(cell_ids) if c not in train_set], dtype=np.int64)
+    if nontrain_idx.size > 0:
+        sim_to_train = _binary_tanimoto_similarity(X[nontrain_idx], X_train)
+        for row_local, global_row in enumerate(nontrain_idx):
+            idx_local, w = _softmax_select(sim_to_train[row_local], k, tau)
             if idx_local.size == 0:
                 continue
             rows_list.append(np.full(idx_local.shape[0], global_row, dtype=np.int64))
@@ -560,7 +614,7 @@ def prepare_dataloaders(split_mode: str = 'pair_level', experiment_name: Optiona
         raise ValueError(f'Unsupported CELL_GRAPH_MODE={CELL_GRAPH_MODE}.')
     H_path = build_train_defined_pathway_hypergraph(path_df, train_cell_ids, topk_per_edge=PATH_TOPK)
     H_expr = build_train_anchor_knn_hypergraph(expr_df, train_cell_ids, KNN_K, KNN_TAU, KNN_MUTUAL)
-    H_mut = build_train_anchor_knn_hypergraph(mut_df, train_cell_ids, KNN_K, KNN_TAU, KNN_MUTUAL)
+    H_mut = build_train_anchor_tanimoto_hypergraph(mut_df, train_cell_ids, KNN_K, KNN_TAU, KNN_MUTUAL)
     H_meth = build_train_anchor_knn_hypergraph(meth_df, train_cell_ids, KNN_K, KNN_TAU, KNN_MUTUAL)
 
     S_path = S_from_H(H_path)

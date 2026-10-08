@@ -2,7 +2,7 @@ import torch
 import torch.nn as nn
 import torch.nn.functional as F
 
-class MFHFusionHead(nn.Module):
+class MFBFusionHead(nn.Module):
     def __init__(
         self,
         cell_dim: int,

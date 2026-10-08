@@ -7,7 +7,7 @@ import torch.nn.functional as F
 
 from drug_features.motif_vocab import MotifVocab
 from drug_features.drug_encoder import DrugEncoder
-from mfh import MFHFusionHead
+from mfb import MFBFusionHead
 from config import (
     FG_SMARTS_PATH,
     GNN3D_ATOM_FEAT_DIM, GNN3D_HIDDEN_DIM, GNN3D_LAYERS, GNN3D_NUM_RBF, GNN3D_RBF_MAX,
@@ -135,19 +135,19 @@ class MulDR(nn.Module):
         )
         self.gate_u = nn.Linear(self.C, self.C)
         self.gate_v = nn.Linear(self.C, self.C)
-        self.mfh = MFHFusionHead(
+        self.mfb = MFBFusionHead(
             cell_dim=self.C,
             drug_dim=self.D,
-            k=int(profile['mfh_k']),
-            r=int(profile['mfh_r']),
-            h=int(profile['mfh_h']),
-            dropout=float(profile['mfh_dropout']),
+            k=int(profile['mfb_k']),
+            r=int(profile['mfb_r']),
+            h=int(profile['mfb_h']),
+            dropout=float(profile['mfb_dropout']),
             out_hidden=self.H,
         )
         self.residual_head = nn.Sequential(
             nn.Linear(self.C + self.D, self.H),
             nn.GELU(),
-            nn.Dropout(float(profile['mfh_dropout'])),
+            nn.Dropout(float(profile['mfb_dropout'])),
             nn.Linear(self.H, 1),
         )
         self.lap_lambda = 1e-4
@@ -161,7 +161,7 @@ class MulDR(nn.Module):
         return self.ln_g(H)[:self.n_cells]
 
     def _predict_from_pair(self, Z_cell: torch.Tensor, D: torch.Tensor) -> torch.Tensor:
-        return self.mfh(Z_cell, D) + 0.10 * self.residual_head(torch.cat([Z_cell, D], dim=-1)).squeeze(-1)
+        return self.mfb(Z_cell, D) + 0.10 * self.residual_head(torch.cat([Z_cell, D], dim=-1)).squeeze(-1)
 
     def forward(
         self,
